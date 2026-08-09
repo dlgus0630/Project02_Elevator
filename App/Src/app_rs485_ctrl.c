@@ -14,10 +14,15 @@
  *     방식이라, 이 방법이 표준 동작과 같은 효과를 낸다)
  * 3) 슬레이브 주소·CRC 확인 후, 0x03(읽기)이면 값을 돌려주고,
  *    0x06(쓰기)이면 값을 반영하고 받은 요청을 그대로 에코 응답
+ * 4) 응답은 즉시 보내지 않고 s_tx_buf에 담아두었다가, RS-485 반이중
+ *    전환시간(30ms)이 지난 뒤 메인루프가 인터럽트 기반으로 전송한다
+ *    (Send_Response/Modbus_Update 주석 참고 — 예전엔 HAL_Delay(30)로
+ *     메인루프 전체를 멈췄는데, FND 스캔·LED·부저 등 다른 논블로킹
+ *     서비스까지 같이 멈추는 문제가 있어 트러블슈팅 후 이 방식으로 바꿈)
  *
  * 인터럽트에서는 버퍼에 담기만 하고 해석은 메인루프에서 한다.
- * ISR 안에서 응답 송신(HAL_Delay 포함)까지 하면 다른 인터럽트가
- * 밀려 층 감지 센서를 놓칠 수 있기 때문.
+ * ISR 안에서 응답 송신까지 하면 다른 인터럽트가 밀려 층 감지 센서를
+ * 놓칠 수 있기 때문.
  * ====================================================== */
 
 /* ── 엘리베이터 상태 원본은 main.c에 있고, 여기서는 읽고/쓰기만 한다
@@ -37,6 +42,16 @@ static uint8_t  s_rx_buf[RX_BUF_SIZE];
 static uint8_t  s_rx_len = 0;
 static uint32_t s_last_byte_tick = 0;   /* 마지막 바이트가 들어온 시각 (프레임 끝 판정용) */
 static uint8_t  s_rx_byte;              /* 인터럽트로 1바이트씩 받아두는 임시 칸 */
+
+/* ── 송신 대기 버퍼 ──
+      Send_Response()는 즉시 보내지 않고 여기 담아두고, Modbus_Update()가
+      30ms 뒤 실제로 전송한다 (아래 Send_Response 주석 참고).
+      0x03 응답 최대 길이는 머리 3 + 값 16개*2 + CRC 2 = 37바이트 ── */
+#define TX_BUF_SIZE   40
+static uint8_t  s_tx_buf[TX_BUF_SIZE];
+static uint16_t s_tx_len      = 0;
+static uint32_t s_tx_arm_tick = 0;      /* Send_Response가 호출된(응답을 예약한) 시각 */
+static uint8_t  s_tx_pending  = 0;
 
 /* ======================================================
  * 1. CRC16 계산 (Modbus RTU 표준)
@@ -118,8 +133,9 @@ static uint8_t Set_Register(uint16_t addr, uint16_t value)
 }
 
 /* ======================================================
- * 4. 응답 프레임 전송 — 뒤에 CRC 2바이트를 붙여서 송신
+ * 4. 응답 프레임 예약 — 뒤에 CRC 2바이트를 붙여서 송신 버퍼에 저장
  *    resp 배열은 len+2 바이트가 들어갈 자리가 있어야 한다.
+ *    실제 전송은 여기서 하지 않고 Modbus_Update()가 30ms 뒤에 한다.
  * ====================================================== */
 static void Send_Response(uint8_t *resp, uint16_t len)
 {
@@ -129,15 +145,20 @@ static void Send_Response(uint8_t *resp, uint16_t len)
     resp[len]     = (uint8_t)(crc & 0xFF);
     resp[len + 1] = (uint8_t)(crc >> 8);
 
-    /* [지연을 주는 이유]
+    /* [지연을 두는 이유]
        RS-485는 선 한 쌍을 송/수신이 번갈아 쓰는 반이중 방식이다.
        요청을 받자마자 곧바로 응답을 쏘면, 마스터(관제실) 쪽 자동
        방향전환 모듈이 아직 송신 모드에서 수신 모드로 다 돌아오지
        못해 우리 응답의 앞부분을 놓친다.
-       마스터의 응답 대기 한계가 100ms이므로 30ms는 충분히 안전한 값 */
-    HAL_Delay(30);
-
-    HAL_UART_Transmit(&huart1, resp, len + 2, 100);
+       마스터의 응답 대기 한계가 100ms이므로 30ms는 충분히 안전한 값.
+       예전엔 이 30ms를 HAL_Delay로 통째로 멈춰서 기다렸는데, 그동안
+       FND 스캔·LED·부저 등 메인루프의 다른 논블로킹 서비스까지 같이
+       멎는 문제가 있어, 지금은 "예약만 해두고 메인루프가 흘러가면서
+       때가 되면 전송"하는 방식으로 바꿨다. */
+    memcpy(s_tx_buf, resp, (size_t)(len + 2));
+    s_tx_len      = len + 2;
+    s_tx_arm_tick = HAL_GetTick();
+    s_tx_pending  = 1;
 }
 
 /* ======================================================
@@ -183,8 +204,10 @@ static void Process_Frame(uint8_t *buf, uint8_t len)
         if (Set_Register(addr, value))
         {
             /* 쓰기가 정상 처리되면 받은 요청 6바이트를 그대로 되돌려준다
-               (Modbus 0x06의 규정된 응답 형식) */
-            uint8_t resp[6];
+               (Modbus 0x06의 규정된 응답 형식).
+               resp는 6바이트 뒤에 Send_Response가 CRC 2바이트를 더 쓰므로
+               배열은 8바이트로 잡아야 한다 (예전엔 6이라 2바이트 넘쳤음) */
+            uint8_t resp[8];
             memcpy(resp, buf, 6);
             Send_Response(resp, 6);
         }
@@ -228,6 +251,15 @@ void Modbus_Init(void)
    생길 수 없는 간격이라 경계 판정 기준으로 안전하다 */
 void Modbus_Update(void)
 {
+    /* 예약된 응답이 있고 30ms(RS-485 반이중 전환시간)가 지났으면 그제서야
+       인터럽트 기반으로 전송한다. HAL_Delay와 달리 메인루프를 멈추지 않으므로
+       이 대기 중에도 FND 스캔·LED·부저·DHT 등 다른 서비스가 계속 돈다. */
+    if (s_tx_pending && (HAL_GetTick() - s_tx_arm_tick) >= 30)
+    {
+        HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len);
+        s_tx_pending = 0;
+    }
+
     if (s_rx_len == 0) return;   /* 받은 게 없으면 할 일 없음 */
 
     if (HAL_GetTick() - s_last_byte_tick >= 5)
