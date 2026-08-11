@@ -139,6 +139,12 @@ static uint8_t Set_Register(uint16_t addr, uint16_t value)
  * ====================================================== */
 static void Send_Response(uint8_t *resp, uint16_t len)
 {
+    /* [덮어쓰기 방지] 직전 응답이 아직 30ms를 못 채워 전송 대기 중이면
+       여기서 그냥 포기하고 돌아간다. 확인 없이 s_tx_buf를 새로 채우면
+       아직 안 나간 직전 응답이 조용히 사라지기 때문에, 새 응답 예약보다
+       기존 예약을 지키는 쪽을 우선한다 */
+    if (s_tx_pending) return;
+
     /* Modbus는 CRC를 하위바이트 먼저(리틀엔디안) 보낸다.
        나머지 값들은 상위바이트 먼저인 것과 반대라 헷갈리기 쉬움 */
     uint16_t crc = CRC16(resp, len);
@@ -229,8 +235,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
     if (s_rx_len < RX_BUF_SIZE)
     {
         s_rx_buf[s_rx_len++] = s_rx_byte;
-        s_last_byte_tick = HAL_GetTick();
     }
+    /* [오버플로 대비] 버퍼가 꽉 차서 바이트를 못 담아도 시각은 갱신해야 한다.
+       if 블록 안에서만 갱신하면 오버플로 이후 타임스탬프가 멈춰서,
+       Modbus_Update()의 "5ms 조용하면 프레임 끝" 판정이 실제 수신 상황과
+       어긋날 수 있기 때문에 저장 여부와 상관없이 항상 갱신한다 */
+    s_last_byte_tick = HAL_GetTick();
 
     /* 인터럽트 수신은 1바이트마다 자동으로 꺼지므로, 여기서 다시 걸어줘야
        다음 바이트를 계속 받는다. 이걸 빼먹으면 통신이 한 번에 멈춘다 */
@@ -256,8 +266,14 @@ void Modbus_Update(void)
        이 대기 중에도 FND 스캔·LED·부저·DHT 등 다른 서비스가 계속 돈다. */
     if (s_tx_pending && (HAL_GetTick() - s_tx_arm_tick) >= 30)
     {
-        HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len);
-        s_tx_pending = 0;
+        /* [전송 실패 대비] 직전 인터럽트 송신이 아직 안 끝났으면 HAL_BUSY가
+           돌아오는데, 반환값을 안 보고 바로 s_tx_pending을 지우면 이번 응답이
+           조용히 유실된다. HAL_OK일 때만 완료 처리하고, 그 외에는 플래그를
+           그대로 1로 남겨 다음 루프에서 다시 시도하게 한다 */
+        if (HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len) == HAL_OK)
+        {
+            s_tx_pending = 0;
+        }
     }
 
     if (s_rx_len == 0) return;   /* 받은 게 없으면 할 일 없음 */
