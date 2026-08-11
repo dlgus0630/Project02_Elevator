@@ -104,6 +104,14 @@ static uint8_t Set_Register(uint16_t addr, uint16_t value)
     switch (addr)
     {
         case REG_TARGET_FLOOR:
+            /* 이동 중(MOVING)에는 방향(DIR_CW/CCW)과 타임아웃이 출발 시점에 이미 고정되어
+               있어서, 그 상태에서 목표층이 바뀌면 반대 방향 요청이 들어와도 카가 멈추지
+               않고 종단층 기계식 스토퍼까지 계속 진행할 수 있다. 그래서 이동 중에는 새
+               목표층 쓰기를 거부하고, 마스터는 응답이 안 오니 100ms 뒤 재시도하게 된다
+               (기존 실패 처리 방식과 동일) */
+            if (Elevator_FSM_GetState() == ELEV_STATE_MOVING)
+                return 0;
+
             if (value >= 1 && value <= 3)
             {
                 target_floor = (uint8_t)value;

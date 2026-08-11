@@ -1,6 +1,5 @@
 #include "dev_photo.h"
 #include "dev_stepper.h"
-#include <stdio.h>
 
 /* target_floor는 main.c에서 정의 — 도달 여부 비교에만 사용 */
 extern volatile uint8_t target_floor;
@@ -26,16 +25,17 @@ void Handle_Photo_Interrupt(uint16_t GPIO_Pin)
     /* ── 현재 층 갱신 ── */
     current_floor = detected;
     if (detected == 2) floor2_transit_flag = 1;   // 2층 센서를 지나쳤음을 기록 (E301 판정용)
-    printf("[PHOTO] floor=%d target=%d\r\n", current_floor, target_floor);
 
     /* ── 목표층 도달 → 모터만 즉시 정지 ──
      * LED·부저·FND·문 열기 대기는 메인루프 step 4에서 단일 처리.
      * ISR에서 Buzzer_Update() 없이 Buzzer_Ding()을 부르면
-     * 엔벨로프가 동작하지 않으므로 여기서는 Motor_Stop()만 수행한다. */
+     * 엔벨로프가 동작하지 않으므로 여기서는 Motor_Stop()만 수행한다.
+     * (여기서 찍던 층 통과/정지 로그는 printf가 블로킹 UART 호출이라 ISR에
+     * 부적합해서 제거했다 — app_elevator_fsm.c의 FSM_HandleMoving()이
+     * 메인루프에서 같은 정보를 대신 로그한다) */
     if (current_floor == target_floor)
     {
         Motor_Stop();
-        printf("[PHOTO] Motor stopped at floor %d\r\n", current_floor);
     }
 }
 

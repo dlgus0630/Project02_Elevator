@@ -134,6 +134,17 @@ static void FSM_HandleIdle(void)
  * ====================================================== */
 static void FSM_HandleMoving(void)
 {
+    /* current_floor는 포토센서 ISR이 갱신하는데, 예전엔 그 ISR 안에서 바로
+       printf로 층 통과를 로그했다. printf가 블로킹 UART 호출이라 ISR 안에서
+       부르면 안 되므로(README 12절), 여기 메인루프에서 층이 바뀔 때만
+       한 번씩 같은 로그를 찍도록 옮겼다 */
+    static uint8_t s_last_logged_floor = 0;
+    if (current_floor != s_last_logged_floor)
+    {
+        s_last_logged_floor = current_floor;
+        printf("[PHOTO] floor=%d target=%d\r\n", current_floor, target_floor);
+    }
+
     /* 정해진 시간 안에 도착하지 못하면 이동 타임아웃 — 모터 걸림·센서 고장 의심 */
     if (HAL_GetTick() - s_move_start_tick >= s_move_timeout_ms)
     {
@@ -224,7 +235,8 @@ static void FSM_HandleDoorOpen(void)
                         LED_Bar_Go_Down();
                     }
                     s_state = ELEV_STATE_MOVING;
-                    printf("[DEPART] Motor started! target=%d\r\n", target_floor);
+                    printf("[DEPART] Motor started! target=%d dir=%s\r\n",
+                           target_floor, (target_floor > current_floor) ? "UP" : "DOWN");
                 }
                 else
                 {

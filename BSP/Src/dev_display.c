@@ -1,5 +1,6 @@
 #include "dev_display.h"
 #include "i2c.h"     // CubeMX가 .ioc 재생성 시 만들어주는 hi2c1 핸들
+#include "tim.h"     // CubeMX가 만들어주는 htim5 핸들 (Delay_us 마이크로초 지연용)
 #include "dev_dht.h"     // DHT_GetTemperature / DHT_GetHumidity
 #include <string.h>
 #include <stdio.h>
@@ -314,16 +315,28 @@ static void lcd_i2c_write(uint8_t data)
     HAL_I2C_Master_Transmit(&hi2c1, LCD_I2C_ADDR, &data, 1, 100);
 }
 
+/* TIM5(1틱=1us)로 원하는 마이크로초만큼 대기. dev_dht.c의 Delay_us()와
+ * 동일한 방식(카운터 뺄셈은 오버플로가 나도 uint32_t 캐스팅으로 정확함) */
+static void Delay_us(uint32_t us)
+{
+    uint32_t start_time = __HAL_TIM_GET_COUNTER(&htim5);
+    while ((uint32_t)(__HAL_TIM_GET_COUNTER(&htim5) - start_time) < us)
+    {
+    }
+}
+
 /* EN을 올렸다 내려 LCD가 지금 D4~D7에 놓인 4비트를 읽어가게 한다.
  * HD44780은 EN이 내려가는 순간(하강엣지)에 값을 확정하므로 순서가 중요하다.
- * 사이의 HAL_Delay(1)은 LCD가 값을 인식할 시간을 주기 위한 여유(데이터시트상
- * 필요한 시간은 마이크로초 단위지만, ms 단위로 넉넉히 잡음). */
+ * 예전엔 여기 HAL_Delay(1)을 썼는데, SysTick 틱 단위라 실제로는 최대 2ms까지
+ * 걸릴 수 있어서 문자 한 줄만 갱신해도 메인루프가 수백ms 멈추는 원인이었다.
+ * 데이터시트가 요구하는 시간은 마이크로초 단위(펄스 폭 ~450ns, 명령 처리
+ * ~37us)뿐이라, TIM5 기반 Delay_us로 바꿔 여유 있게 잡아도 충분히 짧다 */
 static void lcd_pulse_enable(uint8_t data)
 {
     lcd_i2c_write(data | LCD_EN);
-    HAL_Delay(1);
+    Delay_us(2);
     lcd_i2c_write(data & ~LCD_EN);
-    HAL_Delay(1);
+    Delay_us(50);
 }
 
 static void lcd_write4bits(uint8_t nibble)

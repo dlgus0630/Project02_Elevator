@@ -1,5 +1,4 @@
 #include "dev_stepper.h"
-#include <stdio.h>
 
 /* ── 하프스텝 시퀀스 (8단계) ──
  * 각 행은 IN1~IN4에 줄 값이며, 한 상(相) → 두 상 동시 여자를 번갈아 반복한다.
@@ -35,7 +34,6 @@ void Motor_Start(uint8_t direction)
     s_direction  = direction;
     s_running    = 1;
     s_last_tick  = HAL_GetTick();
-    printf("[MOTOR] Start dir=%s\r\n", direction == DIR_CW ? "UP" : "DOWN");
 }
 
 /* ── 모터 끄기 ──
@@ -48,7 +46,6 @@ void Motor_Stop(void)
     HAL_GPIO_WritePin(EV_PIN_2_PORT, EV_PIN_2_PIN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(EV_PIN_3_PORT, EV_PIN_3_PIN, GPIO_PIN_RESET);
     HAL_GPIO_WritePin(EV_PIN_4_PORT, EV_PIN_4_PIN, GPIO_PIN_RESET);
-    printf("[MOTOR] Stop\r\n");
 }
 
 /* ── 메인루프에서 매번 호출 (논블로킹) ──
