@@ -55,8 +55,7 @@
 11. [실행 구조](#11-실행-구조)
 12. [설계 포인트](#12-설계-포인트)
 13. [Troubleshooting](#13-troubleshooting)
-14. [한계 및 차기 프로젝트 반영](#14-한계-및-차기-프로젝트-반영)
-15. [빌드](#15-빌드)
+14. [빌드](#14-빌드)
 
 <br>
 
@@ -205,7 +204,7 @@ CRC는 Modbus RTU 표준(초깃값 0xFFFF, 다항식 0xA001)으로 계산하고,
 
 - **프레임 경계 판정** : Modbus RTU는 프레임 사이의 침묵 구간으로 경계를 구분하는 규격입니다. 마지막 바이트 수신 후 **5ms 이상** 조용하면 그 시점까지 받은 바이트를 하나의 완성된 프레임으로 보고 해석합니다. 115200bps에서 1바이트 전송 시간은 약 0.09ms라 5ms 공백은 정상적인 프레임 도중에는 발생할 수 없는 간격이라 안전한 기준입니다.
 - **응답 전 지연 30ms** : 요청을 받자마자 바로 응답을 보내면, 마스터 쪽 자동 방향전환 모듈이 송신 모드에서 수신 모드로 채 돌아오기 전이라 응답 앞부분을 놓칩니다. 마스터의 응답 대기 한계(약 100ms)보다 충분히 짧은 30ms를 지연으로 두어 이 문제를 피합니다.
-- **쓰기 실패 시 무응답** : 0x06 쓰기 요청이 허용 범위를 벗어나면(예: 목표층 4) 아무 응답도 보내지 않습니다. 표준 Modbus 예외 응답(0x86)은 아직 구현하지 않아, 마스터는 100ms 타임아웃 후 재시도로 실패를 알아챕니다. ([14. 한계 및 차기 프로젝트 반영](#14-한계-및-차기-프로젝트-반영) 참고)
+- **쓰기 실패 시 무응답** : 0x06 쓰기 요청이 허용 범위를 벗어나면(예: 목표층 4) 아무 응답도 보내지 않습니다. 표준 Modbus 예외 응답(0x86)은 아직 구현하지 않아, 마스터는 100ms 타임아웃 후 재시도로 실패를 알아챕니다.
 
 ### 6-5. 실측 통신 로그
 
@@ -429,62 +428,297 @@ loop (매 반복)
 
 ## 13. Troubleshooting
 
-### 13-1. 스텝모터 풀스텝 전환 시도 → 탈조 발생
+### 13-1. 도착 감지를 놓치면 버튼 입력이 영구히 막힘
 
-- **문제** : 하프스텝(8단계) 대신 풀스텝(4단계)으로 바꿔 이동 속도를 2배로 높이려 했으나, 한 스텝당 회전각이 커지면서 이 부하·속도 조건에서 로터가 따라가지 못하고 탈조(스텝을 놓치는 현상)가 발생
-- **해결** : 하프스텝 시퀀스로 되돌리고, 속도는 스텝 간격(`STEP_INTERVAL_MS`) 값을 조정하는 방식으로만 제어
-- **배운 점** : 이론적인 속도 향상이 실제 부하 조건에서 그대로 적용되지 않을 수 있으며, 모터 제어는 반드시 실측으로 검증해야 함
+<p align="center">
+  <img src="docs/button_freeze_bug_0715.gif" width="70%" alt="버튼이 씹히고 FND·LED가 멈춘 상태로 고정된 오작동 장면"/>
+</p>
+<p align="center"><i>층 버튼을 눌러도 반응이 없고, FND·RGB·8-LED 바가 마지막 상태 그대로 멈춰 있는 모습</i></p>
 
-### 13-2. RS-485 응답 시점 문제 → 지연 추가
+- **문제** : 층 버튼을 눌러도 카가 반응하지 않았습니다. LCD·FND·RGB·8-LED 바는 꺼지지 않고 마지막으로 표시하던 상태 그대로 멈춰 있어, 보드가 살아있는지 죽었는지도 구분하기 어려웠습니다. 원인은 메인루프가 `is_moving == 0 && pending_action == 0`일 때만 버튼 입력을 받도록 게이트를 걸어뒀는데, 도착 판정을 오직 `current_floor == target_floor` 조건 하나에만 의존한 데 있었습니다. 스텝모터가 걸리거나 포토센서가 신호를 한 번이라도 놓치면 `current_floor`가 영영 `target_floor`와 같아지지 않았고, `is_moving`이 `1`에서 절대 내려오지 않아 이후의 모든 버튼 입력이 조용히 무시됐습니다. 이 상태에서도 메인루프 자체는 계속 돌고 있어서(워치독도 정상 갱신) 보드가 멈춘 게 아니라 "정지 조건을 영원히 기다리는" 상태였습니다.
+- **해결** : 도착 실패에 대한 시간제한이 전혀 없던 구조에, 거리 비례 **이동 타임아웃(E201)**을 도입했습니다. 정해진 시간 안에 도착 센서를 만나지 못하면 강제로 `ERROR` 상태로 전환해 잠그고, 이후 관제실이 RS-485로 비상정지 레지스터에 0을 쓰면 잠금이 풀리는 구조([5. 오류코드 체계](#5-오류코드-체계) 참고)로 정리했습니다.
+- **배운 점** : 센서를 놓치는 예외 상황에서도 시스템이 무한정 조용히 멈추는 대신, 정해진 시간 안에 스스로 오류 상태로 전환해 원인을 드러내고 복구 경로(관제실의 원격 해제)를 제공해야 한다는 걸 확인했습니다. 이 사건이 이후 오류코드 체계 전체를 설계하게 된 계기이기도 했습니다.
 
-- **문제** : 요청을 받자마자 곧바로 응답을 보내면, 반이중 방식인 RS-485의 특성상 마스터(관제실) 쪽 자동 방향전환 모듈이 송신 모드에서 수신 모드로 다 돌아오기 전이라 응답 앞부분을 놓침
-- **해결** : 응답 전송 전 30ms 지연을 추가 (마스터의 응답 대기 한계인 100ms보다 충분히 짧은 값)
-- **배운 점** : 반이중 통신에서는 방향 전환에 걸리는 물리적 시간을 고려해야 하며, 프로토콜 규격만이 아니라 실제 하드웨어 모듈의 응답 특성도 함께 봐야 함
+### 13-2. 스텝모터 풀스텝 전환 시도 → 탈조 발생
 
-### 13-3. 전원 인가 시점에 따른 위치 오판
+- **문제** : 하프스텝(8단계) 대신 풀스텝(4단계)으로 바꿔 이동 속도를 높이려 했으나, 한 스텝당 회전각이 커지면서 이 부하·속도 조건에서 로터가 명령을 따라가지 못하고 탈조(스텝을 놓치는 현상)가 발생해 층 위치가 어긋났습니다.
+- **해결** : 하프스텝 시퀀스로 되돌리고, 속도는 스텝 간격(`STEP_INTERVAL_MS`) 값을 조정하는 방식으로만 제어했습니다.
+- **배운 점** : 이론적인 속도 향상이 실제 부하 조건에서 그대로 적용되지 않을 수 있으며, 모터 제어는 반드시 실측으로 검증해야 한다는 기준을 세웠습니다.
 
-- **문제** : 포토센서 인터럽트는 상태가 바뀌는 순간(엣지)에만 걸리므로, 2층이나 3층에 카가 서 있는 상태로 전원을 켜면 인터럽트가 발생하지 않아 소프트웨어는 항상 1층이라고 인식. `current_floor`가 부팅 시 `1`로 하드코딩되어 있었던 것이 원인
-- **해결** : 부팅 시 한 번, 3개 포토센서 핀을 인터럽트가 아닌 레벨(현재 상태)로 직접 읽는 `Photo_DetectCurrentFloor()` 함수를 추가하고, `Elevator_FSM_Init()`에서 호출해 `current_floor`·`target_floor`를 실제 위치로 동기화
-- **배운 점** : 인터럽트 기반 감지는 "변화"만 알 수 있고 "현재 상태"는 알려주지 않으므로, 초기화 시점에는 별도의 상태 확인 절차가 필요함
+### 13-3. RS-485 응답 시점 문제 → 지연 추가
 
-### 13-4. LCD 응답 지연으로 인한 워치독 리셋 무한 루프
+- **문제** : 요청 처리 직후 곧바로 응답을 전송했더니, 반이중 방식인 RS-485의 특성상 마스터(관제실) 쪽 자동 방향전환 모듈이 송신 모드에서 수신 모드로 다 돌아오기 전이라 응답 앞부분을 놓쳐 통신이 불안정했습니다.
+- **해결** : 응답 전송 전 30ms 지연을 추가해, 마스터의 방향전환이 끝난 뒤 응답이 나가도록 조정했습니다 (마스터의 응답 대기 한계인 100ms보다 충분히 짧은 값).
+- **배운 점** : 반이중 통신에서는 방향 전환에 걸리는 물리적 시간을 고려해야 하며, 프로토콜 규격만이 아니라 실제 하드웨어 모듈의 응답 특성도 함께 봐야 한다는 점을 확인했습니다.
 
-- **문제** : 비상정지 테스트 중 LCD·FND·LED바가 멈춘 것처럼 보이고 리셋 버튼도 먹히지 않음. 시리얼 로그에는 `[SERVO] Init Success...` → `=== Elevator Start ===`가 계속 반복 출력되어, 사실은 보드가 초 단위로 스스로 리셋을 반복하고 있었음
-- **원인** : IWDG 타임아웃이 약 4초(`IWDG_PRESCALER_64`, `Reload=2000`)로 설정돼 있었는데, LCD 쓰기 함수 `lcd_i2c_write()`가 `HAL_I2C_Master_Transmit(..., 100)`으로 매 호출 최대 100ms까지 대기하는 구조라, 배선 문제로 LCD가 응답하지 않으면 문자 한 줄만 갱신해도(니블 단위로 수십 번 호출) 워치독 타임아웃 4초를 가볍게 넘겨버림. `HAL_IWDG_Refresh()`는 `while(1)` 루프 맨 끝에서만 호출되므로 그 지점에 도달하기 전에 워치독이 강제로 리셋 → 처음부터 재부팅을 반복
-- **해결** : `dev_display.c`에서 부팅 시 딱 한 번, 짧은 타임아웃(10ms)의 `HAL_I2C_IsDeviceReady()`로 LCD 응답 여부를 확인하고, 응답이 없으면 `s_lcd_present = 0`으로 이후 모든 LCD I2C 쓰기를 건너뛰도록 방어 코드 추가. LCD가 없거나 배선이 안 맞아도 모터·FND·부저·RS-485 등 나머지 시스템은 정상 구동됨
-- **배운 점** : 워치독은 "메인루프가 도는지"만 보장할 뿐 "루프 안의 한 단계가 오래 걸리는지"는 못 잡아낸다. 응답이 느리거나 실패할 수 있는 외부 통신(I2C 등)은 항상 짧은 타임아웃과 "없어도 동작은 계속되는" 방어 로직을 함께 둬야 함
+### 13-4. 전원 인가 시점에 따른 위치 오판
 
-### 13-5. RS-485 응답 지연(30ms)이 메인루프 전체를 정지시킴
+- **문제** : 2층이나 3층에 카가 멈춘 상태에서 전원을 켜면 소프트웨어가 항상 1층에서 시작한다고 판단했습니다. 포토센서 인터럽트는 엣지 변화만 감지하므로, 전원 인가 시 이미 센서 위에 있는 상태는 알려주지 못했고, 초기값도 `current_floor = 1`로 고정돼 있었던 것이 원인이었습니다.
+- **해결** : `Photo_DetectCurrentFloor()`로 3개 포토센서 핀 레벨을 직접 읽고, `Elevator_FSM_Init()`에서 `current_floor`와 `target_floor`를 실제 위치로 동기화하도록 했습니다.
+- **배운 점** : 인터럽트 기반 감지는 "변화"만 알 수 있고 "현재 상태"는 알려주지 않으므로, 초기화 단계에서는 별도의 상태 확인 절차가 필요하다는 점을 반영했습니다.
 
-- **문제** : 13-2에서 추가한 30ms 지연을 `HAL_Delay(30)`으로 구현했는데, 이게 메인루프 전체를 통째로 멈추는 블로킹 함수라는 걸 간과함. `Send_Response()`가 메인루프(`Modbus_Update()`)에서 직접 호출되는 구조라, Modbus 응답을 보낼 때마다 FND 스캔·LED바·부저·DHT 측정 등 다른 논블로킹 서비스까지 30ms씩 같이 멈춤 — 이 프로젝트가 지향하는 "논블로킹" 설계 원칙에 어긋나고, 특히 FND는 여러 자리를 빠르게 번갈아 켜는 멀티플렉싱 방식이라 이 순간 화면이 어두워지거나 깜빡일 수 있음
-- **해결** : `Send_Response()`가 응답을 즉시 보내지 않고 정적 버퍼(`s_tx_buf`)에 담아 "예약"만 하도록 바꾸고, `Modbus_Update()`가 메인루프를 돌면서 매번 "30ms 지났는지"만 확인해 때가 되면 `HAL_UART_Transmit_IT()`(인터럽트 기반)로 실제 전송하도록 분리. RS-485 반이중 전환에 필요한 실제 지연 시간(30ms)은 그대로 유지하되, 그 시간 동안 CPU가 멈추지 않고 다른 서비스를 계속 처리하도록 함. 겸사겸사 0x06 쓰기 응답에서 `resp[6]` 배열에 CRC 2바이트(`resp[6]`, `resp[7]`)를 써서 2바이트가 넘치던 스택 버퍼 오버런도 `resp[8]`로 같이 수정 (관련 코드: `App/Src/app_rs485_ctrl.c`의 `Send_Response()` / `Modbus_Update()`)
-- **배운 점** : "얼마나 기다려야 하는가"(물리적 제약)와 "그동안 CPU가 멈춰있어야 하는가"(구현 방식)는 서로 다른 문제다. 하드웨어 제약으로 대기 시간 자체는 없앨 수 없어도, 그 대기를 블로킹으로 구현할지 "예약해두고 다음 루프에서 때를 확인"하는 논블로킹으로 구현할지는 선택할 수 있다.
+### 13-5. LCD 응답 지연으로 인한 워치독 리셋 무한 루프
 
-### 13-6. 논블로킹 전환 후 남아있던 방어 로직 공백 3곳 보완
+- **문제** : 비상정지 테스트 중 LCD, FND, LED 바가 멈춘 것처럼 보였고 시리얼 로그에는 부팅 메시지만 반복되어 보드가 계속 재부팅됐습니다. LCD가 응답하지 않을 때 `lcd_i2c_write()`가 매 호출 최대 100ms씩 블로킹되었는데, 그 누적 시간이 IWDG 타임아웃 약 4초를 넘기면서 `HAL_IWDG_Refresh()`에 도달하기 전에 워치독 리셋이 발생하는 게 원인이었습니다.
+- **해결** : 부팅 시 `HAL_I2C_IsDeviceReady(..., 10)`으로 LCD 존재 여부를 한 번만 확인하고, 응답이 없으면 `s_lcd_present = 0`으로 이후 LCD I2C 전송을 모두 건너뛰도록 했습니다.
+- **배운 점** : LCD 배선이 빠지거나 주소가 맞지 않아도 메인루프와 워치독이 정상 동작하도록, 외부 장치 I/O는 항상 실패를 전제로 방어해야 한다는 원칙을 세웠습니다.
 
-- **문제** : 13-5에서 "예약 후 메인루프가 때 되면 전송"하는 구조로 바꾸면서, 예약(`s_tx_pending`)이라는 상태를 새로 도입했는데 그 상태를 다루는 방어 로직이 3곳 비어 있었음. ① `Send_Response()`가 직전 응답이 아직 전송 대기 중(`s_tx_pending == 1`)인지 확인 없이 `s_tx_buf`를 곧바로 덮어써서, 30ms를 채우지 못한 직전 응답이 조용히 사라질 수 있었음. ② `Modbus_Update()`가 `HAL_UART_Transmit_IT()`의 반환값을 보지 않고 무조건 `s_tx_pending = 0`으로 지워서, 직전 인터럽트 전송이 아직 안 끝나 `HAL_BUSY`가 돌아와도 이번 응답이 유실된 것처럼 처리됐음. ③ `HAL_UART_RxCpltCallback()`에서 `s_last_byte_tick` 갱신이 `s_rx_len < RX_BUF_SIZE` 조건 안에서만 일어나, 요청 프레임이 32바이트(`RX_BUF_SIZE`)를 넘겨 버퍼가 꽉 차면 그 이후 들어오는 바이트는 저장은 물론 시각 갱신도 안 돼 `Modbus_Update()`의 "5ms 조용하면 프레임 끝"이라는 판정이 실제 수신 상황과 어긋날 수 있었음
-- **해결** : ① `Send_Response()` 맨 앞에 `if (s_tx_pending) return;`을 추가해, 이미 예약된 응답이 있으면 새 예약을 포기하고 기존 예약을 보존하도록 함. ② `Modbus_Update()`에서 `HAL_UART_Transmit_IT()`의 반환값이 `HAL_OK`일 때만 `s_tx_pending = 0`으로 정리하고, 그 외(`HAL_BUSY` 등)에는 플래그를 1로 유지해 다음 루프에서 재시도하도록 함. ③ `s_last_byte_tick = HAL_GetTick();`을 `if (s_rx_len < RX_BUF_SIZE)` 블록 밖으로 빼서, 바이트를 실제로 저장했든 버퍼가 꽉 차서 버렸든 항상 갱신되도록 함 (관련 코드: `App/Src/app_rs485_ctrl.c`의 `Send_Response()` / `Modbus_Update()` / `HAL_UART_RxCpltCallback()`)
-- **배운 점** : 블로킹 코드를 논블로킹으로 리팩터링하면 대기를 표현하는 상태 변수(`s_tx_pending` 등)가 새로 생기는데, 그 상태의 "이미 값이 차 있을 때", "동작이 실패로 끝났을 때", "정상 경로를 벗어났을 때"의 3가지 경우를 각각 방어하지 않으면 리팩터링 전에는 없던 새로운 종류의 유실·오판 버그가 생길 수 있다. 구조를 바꾼 뒤에는 그 구조가 새로 만들어낸 상태 공간 전체를 다시 훑어봐야 한다.
+### 13-6. RS-485 응답 지연(30ms)이 메인루프 전체를 정지시킴
 
-### 13-7. 전체 코드 리뷰로 찾아낸 방어 로직·ISR·타이밍 공백 3곳 보완
+- **문제** : `Send_Response()`가 메인루프에서 직접 `HAL_Delay(30)`과 `HAL_UART_Transmit()`를 호출해, RS-485 반이중 전환 대기를 시스템 전체 블로킹으로 구현하고 있었습니다. Modbus 응답을 보낼 때마다 FND 스캔, LED 바, 부저, DHT 측정까지 함께 30ms씩 멈춰 화면 깜빡임과 타이밍 밀림이 생겼습니다.
+- **해결** : 응답은 `s_tx_buf`에 예약만 하고, `Modbus_Update()`가 30ms 경과 후 `HAL_UART_Transmit_IT()`로 인터럽트 송신하도록 바꿨습니다. 동시에 0x06 응답 버퍼를 `resp[8]`로 수정해 CRC 2바이트 공간도 확보했습니다.
 
-- **문제** : ① `Set_Register()`의 `REG_TARGET_FLOOR` 쓰기가 FSM 상태를 전혀 확인하지 않아, 관제실이 RS-485로 이동(MOVING) 중에 목표층을 바꿔도 그대로 받아들여졌음. 그런데 출발 방향(`DIR_CW`/`DIR_CCW`)과 이동 타임아웃(`s_move_timeout_ms`)은 이미 출발 시점(`DOOR_PHASE_CLOSING`)에 고정돼 있어서, 이동 중 목표층이 반대쪽으로 바뀌어도 카는 방향을 재검토하지 않고 원래 방향으로 계속 진행 — 최악의 경우 반대 방향 목표층을 향해 가다 종단층 기계식 스토퍼까지 밀고 갈 수 있는 구조였음. ② 비상정지·포토센서 EXTI 인터럽트에서 호출되는 `Motor_Start()`/`Motor_Stop()`(`dev_stepper.c`) 안에 `printf`가 남아 있었는데, 이 프로젝트의 `printf`는 `HAL_UART_Transmit(..., 0xFFFF)`로 리타겟된 블로킹 함수라 ISR 안에서 부르면 안 됨(12절 "ISR은 최소한만" 원칙 위반) — 실제로는 층 감지 인터럽트가 밀려 다른 센서 이벤트를 놓칠 위험이 있었음. `dev_photo.c`의 `Handle_Photo_Interrupt()`에도 층 통과·모터 정지를 알리는 `printf` 두 줄이 같은 이유로 남아 있었음. ③ LCD `lcd_pulse_enable()`의 니블 전송 사이 지연이 `HAL_Delay(1)`이었는데, 이는 SysTick 틱 단위라 호출 시점에 따라 실제로는 최대 2ms까지 걸릴 수 있음. `Display_Update()`가 화면 내용이 바뀔 때마다 메인루프에서 직접 호출하는 구조라, 문자 한 줄(16자)만 갱신해도 니블당 두 번씩 불리는 이 지연이 누적되어 메인루프가 최대 수백ms 멈출 수 있었음(HD44780 데이터시트가 실제로 요구하는 시간은 펄스 폭 ~450ns, 명령 처리 ~37us로 마이크로초 단위뿐)
-- **해결** : ① `Set_Register()`의 `REG_TARGET_FLOOR` case 맨 앞에 `Elevator_FSM_GetState() == ELEV_STATE_MOVING`이면 쓰기를 거부하고 0을 반환하도록 추가. 이동 중에는 목표층이 바뀌지 않으므로 방향·타임아웃 기준이 계속 유효하고, 마스터는 무응답을 받아 기존과 동일하게 100ms 뒤 재시도한다. ② `Motor_Start()`/`Motor_Stop()`에서 `printf` 줄만 제거하고 GPIO 제어 로직은 그대로 두었다. 정보 손실 없이 중복만 없앤 것인데, 두 함수를 부르는 지점(`app_elevator_fsm.c`의 출발·비상정지·점검모드 처리, `dev_photo.c`의 도착 처리)에 이미 더 구체적인 자체 로그(`[DEPART]`, `[EMERGENCY]`, `[INSPECTION]`)가 따로 있었기 때문. 대신 `[DEPART]` 로그에 방향 정보(`dir=UP`/`DOWN`)를 추가해 지워진 `[MOTOR] Start dir=...` 로그의 정보를 흡수했다. `dev_photo.c`의 층 통과 로그(`[PHOTO] floor=%d target=%d`)는 E301 층 건너뜀 디버깅에 계속 필요해서, ISR에서 지우는 대신 메인루프 쪽 `app_elevator_fsm.c`의 `FSM_HandleMoving()` 맨 앞으로 옮겨 `current_floor`가 바뀔 때만 한 번씩 같은 내용을 찍도록 했다. 도착 시 모터 정지 로그는 다음 tick에 `FSM_HandleMoving()`이 찍는 `[ARRIVE] Settling. floor=%d`와 완전히 중복이라 그냥 삭제했다. ③ `dev_dht.c`가 이미 쓰고 있던 TIM5(1틱=1us) 기반 `Delay_us()`를 `dev_display.c`에도 동일한 방식으로 독립적으로 추가하고, `lcd_pulse_enable()`의 두 `HAL_Delay(1)`을 `Delay_us(2)`/`Delay_us(50)`로 교체했다(`LCD_Init()`의 초기화 시퀀스에 있는 `HAL_Delay`들은 부팅 시 1회성이라 손대지 않음)
-- **배운 점** : 세 문제 모두 "논블로킹/ISR 최소화"라는 설계 원칙(12절)이 실제로는 부분적으로만 지켜지고 있었다는 공통점이 있다. RS-485 쓰기 검증은 값의 범위(1~3층)만 확인했지 "지금 이 값을 받아도 되는 상태인가"라는 FSM 상태 기준 검증이 빠져 있었고, ISR 최소화 원칙은 지켜지는 함수와 안 지켜지는 함수가 섞여 있었으며(모터 제어는 어겼고 다른 ISR 후처리는 지켰음), LCD 지연은 "일단 넉넉하게 ms 단위로"라는 관성적 선택이 실제 데이터시트 요구치(us 단위)보다 훨씬 과도했다. 전체 코드 리뷰처럼 설계 원칙을 한 번 정한 뒤에도, 그 원칙이 코드베이스 전체에 일관되게 적용됐는지 주기적으로 재검토할 필요가 있다.
+  **수정 전** — 응답마다 메인루프를 멈췄고, 0x06 응답 버퍼도 CRC 공간 없이 6바이트로 잡혀 있었습니다.
+
+  ```c
+  static void Send_Response(uint8_t *resp, uint16_t len)
+  {
+      uint16_t crc = CRC16(resp, len);
+      resp[len]     = (uint8_t)(crc & 0xFF);
+      resp[len + 1] = (uint8_t)(crc >> 8);
+
+      HAL_Delay(30);                                  // ← CPU가 30ms 동안 완전히 정지
+      HAL_UART_Transmit(&huart1, resp, len + 2, 100);  // ← 전송도 블로킹
+  }
+
+  if (Set_Register(addr, value))
+  {
+      uint8_t resp[6];          // ← CRC 2바이트 쓸 공간이 없음 (버퍼 오버런 위험)
+      memcpy(resp, buf, 6);
+      Send_Response(resp, 6);
+  }
+  ```
+
+  **수정 후** — 응답을 예약만 해두고, 30ms 경과 후 인터럽트 기반으로 전송합니다.
+
+  ```c
+  static void Send_Response(uint8_t *resp, uint16_t len)
+  {
+      uint16_t crc = CRC16(resp, len);
+      resp[len]     = (uint8_t)(crc & 0xFF);
+      resp[len + 1] = (uint8_t)(crc >> 8);
+
+      memcpy(s_tx_buf, resp, (size_t)(len + 2));  // ← 지역변수 대신 static 버퍼로 복사 (함수 리턴 후에도 유지)
+      s_tx_len      = len + 2;
+      s_tx_arm_tick = HAL_GetTick();               // ← "언제부터 30ms를 셀지" 시작 시각만 기록
+      s_tx_pending  = 1;                            // ← 여기서는 전송하지 않고 예약만
+  }
+
+  if (s_tx_pending && (HAL_GetTick() - s_tx_arm_tick) >= 30)  // ← 메인루프가 매번 지나가며 시간 체크
+  {
+      HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len);  // ← 30ms 지나면 인터럽트 기반으로 전송
+      s_tx_pending = 0;
+  }
+
+  if (Set_Register(addr, value))
+  {
+      uint8_t resp[8];          // ← CRC 2바이트 공간 확보
+      memcpy(resp, buf, 6);
+      Send_Response(resp, 6);
+  }
+  ```
+
+- **배운 점** : 30ms의 물리적 전환 시간은 유지하면서도 메인루프는 멈추지 않게 만들 수 있다는 것, 그리고 응답 전송 중에도 표시장치와 기타 논블로킹 서비스가 정상적으로 계속 동작해야 한다는 걸 확인했습니다.
+
+### 13-7. 논블로킹 전환 후 남아있던 방어 로직 공백 3곳 보완
+
+- **문제** : 논블로킹 전송으로 바꾼 뒤에도 응답이 유실됐고, `HAL_BUSY`가 발생하면 전송이 누락됐으며, RX 버퍼 초과 시 프레임 종료 시점을 잘못 판정했습니다. 새로 도입한 `s_tx_pending` 상태에 대한 방어가 부족했고, RX 오버플로 상황에서도 타임스탬프가 계속 최신으로 유지돼야 한다는 조건이 빠져 있었습니다.
+- **해결** : 이미 예약된 응답은 덮어쓰지 않고, `HAL_UART_Transmit_IT()`가 `HAL_OK`일 때만 예약을 해제하며, RX 버퍼가 가득 차도 `s_last_byte_tick`은 항상 갱신되도록 보강했습니다.
+
+  **수정 전** — 예약 덮어쓰기 방지, `HAL_BUSY` 재시도, RX 오버플로 시 시각 갱신이 모두 빠져 있었습니다.
+
+  ```c
+  static void Send_Response(uint8_t *resp, uint16_t len)
+  {
+      uint16_t crc = CRC16(resp, len);
+      resp[len]     = (uint8_t)(crc & 0xFF);
+      resp[len + 1] = (uint8_t)(crc >> 8);
+
+      memcpy(s_tx_buf, resp, (size_t)(len + 2));
+      s_tx_len      = len + 2;
+      s_tx_arm_tick = HAL_GetTick();
+      s_tx_pending  = 1;   // ← 이미 예약된 응답이 있어도 그냥 덮어씀 (유실 가능)
+  }
+
+  if (s_rx_len < RX_BUF_SIZE)
+  {
+      s_rx_buf[s_rx_len++] = s_rx_byte;
+      s_last_byte_tick = HAL_GetTick();  // ← 버퍼가 꽉 차면 이 줄 자체가 실행 안 됨
+  }
+
+  if (s_tx_pending && (HAL_GetTick() - s_tx_arm_tick) >= 30)
+  {
+      HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len);  // ← 반환값을 확인 안 함 (실패해도 예약 해제됨)
+      s_tx_pending = 0;
+  }
+  ```
+
+  **수정 후** — 예약 중복 방지, 전송 성공 확인, RX 오버플로 시에도 타임스탬프 갱신을 추가했습니다.
+
+  ```c
+  static void Send_Response(uint8_t *resp, uint16_t len)
+  {
+      if (s_tx_pending) return;   // ← 이미 예약된 응답이 있으면 새 요청은 버림 (덮어쓰기 방지)
+
+      uint16_t crc = CRC16(resp, len);
+      resp[len]     = (uint8_t)(crc & 0xFF);
+      resp[len + 1] = (uint8_t)(crc >> 8);
+
+      memcpy(s_tx_buf, resp, (size_t)(len + 2));
+      s_tx_len      = len + 2;
+      s_tx_arm_tick = HAL_GetTick();
+      s_tx_pending  = 1;
+  }
+
+  if (s_rx_len < RX_BUF_SIZE)
+  {
+      s_rx_buf[s_rx_len++] = s_rx_byte;
+  }
+  s_last_byte_tick = HAL_GetTick();   // ← if 블록 밖으로 빼서, 버퍼가 꽉 차도 항상 갱신
+
+  if (s_tx_pending && (HAL_GetTick() - s_tx_arm_tick) >= 30)
+  {
+      if (HAL_UART_Transmit_IT(&huart1, s_tx_buf, s_tx_len) == HAL_OK)  // ← 성공했을 때만 예약 해제
+      {
+          s_tx_pending = 0;
+      }
+  }
+  ```
+
+- **배운 점** : 블로킹을 논블로킹으로 바꾸는 순간 끝이 아니라, 새로 생긴 상태(예약 중복, 전송 실패, 오버플로)마다 별도의 방어 로직이 필요하다는 걸 확인했습니다.
+
+### 13-8. 이동 중 목표층 변경
+
+- **문제** : 관제실이 RS-485로 이동 중 목표층을 바꾸면, 카가 새 목표층을 향해 경로를 재계산하지 않고 기존 방향으로 계속 움직였습니다. `Set_Register()`가 `REG_TARGET_FLOOR` 쓰기에서 값 범위만 검사하고 FSM 상태는 보지 않았던 게 원인이었고, 방향과 타임아웃은 출발 시점에 이미 고정되어 있었습니다.
+- **해결** : 이동 상태(`ELEV_STATE_MOVING`)에서는 목표층 변경을 거부해, 이미 정해진 방향과 타임아웃 기준을 끝까지 유지하도록 했습니다.
+
+  **수정 전** — 이동 중에도 목표층 쓰기가 그대로 반영됐습니다.
+
+  ```c
+  case REG_TARGET_FLOOR:
+      if (value >= 1 && value <= 3)   // ← FSM 상태는 확인 안 함
+      {
+          target_floor = (uint8_t)value;  // ← 이동 중이어도 그대로 덮어씀
+          return 1;
+      }
+      return 0;
+  ```
+
+  **수정 후** — FSM 상태가 MOVING이면 쓰기 자체를 거부합니다.
+
+  ```c
+  case REG_TARGET_FLOOR:
+      if (Elevator_FSM_GetState() == ELEV_STATE_MOVING)
+          return 0;   // ← 이동 중이면 목표층 쓰기를 아예 무시
+
+      if (value >= 1 && value <= 3)
+      {
+          target_floor = (uint8_t)value;
+          return 1;
+      }
+      return 0;
+  ```
+
+- **배운 점** : 이동 중 반대 방향 요청으로 발생하던 비정상 주행을 제거했으며, 레지스터 쓰기 검증은 값 범위뿐 아니라 FSM 상태와도 일관되게 맞물려야 한다는 걸 확인했습니다.
+
+### 13-9. ISR 내부 `printf`
+
+- **문제** : `printf`가 내부적으로 블로킹 UART 송신을 사용하고 있었는데, ISR 경로에 그대로 남아 있었습니다. 포토센서 EXTI나 모터 정지 경로에서 로그를 찍는 동안 인터럽트 처리 시간이 길어졌고, 다른 센서 이벤트 처리가 함께 밀렸습니다.
+- **해결** : ISR 경로의 `printf`는 제거하고, 필요한 층 통과 로그는 메인루프인 `FSM_HandleMoving()`에서 `current_floor` 변화 시점에만 출력하도록 옮겼습니다. 출발 로그는 방향 정보까지 포함하도록 보강했습니다.
+
+  **수정 전** — ISR에서 호출되는 함수와 ISR 본문 안에 `printf`가 직접 들어 있었습니다.
+
+  ```c
+  void Motor_Start(uint8_t direction)
+  {
+      s_direction  = direction;
+      s_running    = 1;
+      s_last_tick  = HAL_GetTick();
+      printf("[MOTOR] Start dir=%s\r\n", direction == DIR_CW ? "UP" : "DOWN");  // ← 블로킹 UART 송신
+  }
+
+  void Handle_Photo_Interrupt(uint16_t GPIO_Pin)   // ← 이 함수 전체가 ISR
+  {
+      current_floor = detected;
+      if (detected == 2) floor2_transit_flag = 1;
+      printf("[PHOTO] floor=%d target=%d\r\n", current_floor, target_floor);  // ← ISR 안에서 printf
+
+      if (current_floor == target_floor)
+      {
+          Motor_Stop();
+          printf("[PHOTO] Motor stopped at floor %d\r\n", current_floor);  // ← 여기도 ISR 안
+      }
+  }
+  ```
+
+  **수정 후** — ISR은 상태 갱신만 하고, 로그는 메인루프에서 변화 시점에만 출력합니다.
+
+  ```c
+  void Motor_Start(uint8_t direction)
+  {
+      s_direction  = direction;
+      s_running    = 1;
+      s_last_tick  = HAL_GetTick();   // ← printf 제거, 상태 갱신만 남김
+  }
+
+  static void FSM_HandleMoving(void)   // ← 메인루프에서 매 반복 호출되는 함수
+  {
+      static uint8_t s_last_logged_floor = 0;
+      if (current_floor != s_last_logged_floor)   // ← 층이 실제로 바뀐 순간에만
+      {
+          s_last_logged_floor = current_floor;
+          printf("[PHOTO] floor=%d target=%d\r\n", current_floor, target_floor);  // ← 로그는 메인루프에서
+      }
+  }
+
+  printf("[DEPART] Motor started! target=%d dir=%s\r\n",
+         target_floor, (target_floor > current_floor) ? "UP" : "DOWN");
+  ```
+
+- **배운 점** : ISR은 즉시 처리만 담당하고, 로그처럼 시간이 걸리는 작업은 메인루프에서 안전하게 남겨야 층 감지 지연을 없애면서도 디버깅 정보를 유지할 수 있다는 걸 확인했습니다.
+
+### 13-10. LCD `HAL_Delay`
+
+- **문제** : `lcd_pulse_enable()`이 니블 전송 사이마다 `HAL_Delay(1)`을 두 번 호출했는데, 실제 LCD가 요구하는 시간은 마이크로초 단위인데도 밀리초 단위로 과도하게 대기하고 있었습니다. LCD 내용이 바뀔 때 메인루프가 눈에 띄게 길어졌고, 표시 갱신 중 다른 논블로킹 작업들도 수백 ms씩 함께 밀렸습니다.
+- **해결** : TIM5 기반 `Delay_us()`를 추가하고, LCD EN 펄스를 `Delay_us(2)`와 `Delay_us(50)`로 바꿔 데이터시트 수준의 대기만 남겼습니다.
+
+  **수정 전** — LCD EN 펄스를 밀리초 지연으로 처리했습니다.
+
+  ```c
+  static void lcd_pulse_enable(uint8_t data)
+  {
+      lcd_i2c_write(data | LCD_EN);
+      HAL_Delay(1);    // ← 실제 필요한 시간은 마이크로초 단위인데 1ms(1000us)씩 대기
+      lcd_i2c_write(data & ~LCD_EN);
+      HAL_Delay(1);    // ← 니블 전송마다 2번씩, LCD 한 줄 갱신에 수십 번 누적
+  }
+  ```
+
+  **수정 후** — TIM5 카운터 기반 마이크로초 지연으로 바꿨습니다.
+
+  ```c
+  static void Delay_us(uint32_t us)   // ← TIM5 카운터 값을 직접 비교하는 논블로킹 급 마이크로초 지연
+  {
+      uint32_t start_time = __HAL_TIM_GET_COUNTER(&htim5);
+      while ((uint32_t)(__HAL_TIM_GET_COUNTER(&htim5) - start_time) < us)
+      {
+      }
+  }
+
+  static void lcd_pulse_enable(uint8_t data)
+  {
+      lcd_i2c_write(data | LCD_EN);
+      Delay_us(2);    // ← 1ms → 2us로, 500배 단축
+      lcd_i2c_write(data & ~LCD_EN);
+      Delay_us(50);   // ← 데이터시트가 요구하는 최소 시간만 남김
+  }
+  ```
+
+- **배운 점** : LCD 업데이트가 메인루프를 과도하게 붙잡지 않도록, 논블로킹 설계 원칙에 맞게 디스플레이 지연도 마이크로초 단위로 정리해야 한다는 걸 확인했습니다.
 
 <br>
 
-## 14. 한계 및 차기 프로젝트 반영
-
-| 현재 한계 | 개선 방향 |
-|---|---|
-| Modbus 응답 전송 전 `HAL_Delay(30ms)`로 메인루프 전체가 블로킹됨 — 그동안 스텝모터 타이밍·LED바 애니메이션·부저 엔벨로프가 밀릴 수 있어, 프로젝트의 논블로킹 설계 원칙과 상충 | 차기 프로젝트는 마스터가 순서대로 물어야만 응답이 오는 폴링 구조 자체가 없는 **CAN 버스**로 전환 — 각 노드가 필요할 때 바로 송신하고, 우선순위 기반 중재(arbitration)로 비상 메시지가 다른 트래픽에 밀리지 않고 먼저 전달됨 |
-| 스텝모터 정지 시 코일 전류를 끊어 유지 토크가 사라지므로 정지 위치가 미세하게 밀릴 수 있고, 실제 이동 속도도 측정하지 못함 | 바퀴에 **포토인터럽터**를 달아 회전수 기반으로 실시간 속도·이동거리를 측정, 정지 위치 보정에 활용 |
-| 포토센서 3개만으로 층을 판별해 센서 고장 시 위치를 잃어버릴 수 있음 | **자이로센서**로 기울기·가속도를 함께 감지해, 포토센서가 고장 나도 관성 정보로 위치·이상 동작을 이중으로 확인 |
-
-<br>
-
-## 15. 빌드
+## 14. 빌드
 
 STM32CubeIDE 프로젝트로, GCC 기반 GNU Tools for STM32 툴체인을 사용합니다.
 
