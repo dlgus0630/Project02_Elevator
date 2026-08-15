@@ -40,7 +40,6 @@
 
 > 🔗 이 저장소는 2보드 분산 제어 시스템 중 **엘리베이터 카(F411, 슬레이브)** 쪽입니다.
 > 짝이 되는 관제실(F429, 마스터)은 별도 저장소 **[Project02_ControlRoom](https://github.com/dlgus0630/Project02_ControlRoom)** 에 있습니다.
-
 <br>
 
 ## 0. 목차
