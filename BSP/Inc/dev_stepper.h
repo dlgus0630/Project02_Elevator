@@ -28,6 +28,5 @@
 /* ── 함수 선언 ── */
 void Motor_Start(uint8_t direction);   // 모터 켜기 (DIR_CW / DIR_CCW)
 void Motor_Stop(void);                 // 모터 끄기 (네 핀 모두 LOW → 코일 전류 차단)
-void Update_Elevator_Motor(void);      // 메인루프에서 매번 호출
 
 #endif

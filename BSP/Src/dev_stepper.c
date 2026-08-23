@@ -1,4 +1,5 @@
 #include "dev_stepper.h"
+#include <stdio.h>
 
 /* ── 하프스텝 시퀀스 (8단계) ──
  * 각 행은 IN1~IN4에 줄 값이며, 한 상(相) → 두 상 동시 여자를 번갈아 반복한다.
@@ -17,7 +18,6 @@ static const uint8_t HALF_STEP[8][4] = {
 static uint8_t  s_running    = 0;       // 1이면 모터 구동 중
 static uint8_t  s_direction  = DIR_CW;
 static uint8_t  s_step_index = 0;
-static uint32_t s_last_tick  = 0;
 
 /* ── 시퀀스 한 행을 네 핀에 그대로 출력 ── */
 static void step_output(uint8_t idx)
@@ -33,7 +33,6 @@ void Motor_Start(uint8_t direction)
 {
     s_direction  = direction;
     s_running    = 1;
-    s_last_tick  = HAL_GetTick();
 }
 
 /* ── 모터 끄기 ──
@@ -48,16 +47,17 @@ void Motor_Stop(void)
     HAL_GPIO_WritePin(EV_PIN_4_PORT, EV_PIN_4_PIN, GPIO_PIN_RESET);
 }
 
-/* ── 메인루프에서 매번 호출 (논블로킹) ──
- * HAL_GetTick()으로 STEP_INTERVAL_MS가 지났을 때만 한 스텝 진행한다.
- * 딜레이로 붙잡지 않아야 문·통신·워치독 처리가 같이 돌아간다. */
-void Update_Elevator_Motor(void)
+/* ── TIM4 인터럽트로 스텝 진행 (5ms마다 자동 호출) ──
+ * TIM4는 CubeMX 인프라 코드가 STEP_INTERVAL_MS(5ms) 주기 Update 인터럽트로
+ * 이미 설정해 뒀다. 예전엔 메인루프에서 HAL_GetTick()으로 5ms가 지났는지
+ * 직접 확인했는데, 이제는 하드웨어 타이머 자체가 그 주기를 보장하므로
+ * 그 비교 로직이 통째로 필요 없어졌다 — 이 콜백이 정확히 5ms마다만 불린다.
+ * I2C1이 dev_display.c에서, USART1이 app_rs485_ctrl.c에서 각자 콜백을
+ * 직접 받는 것과 같은 방식으로, TIM4도 스텝모터 전용이라 여기서 직접 받는다. */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
+    if (htim->Instance != TIM4) return;
     if (!s_running) return;
-
-    uint32_t now = HAL_GetTick();
-    if (now - s_last_tick < STEP_INTERVAL_MS) return;
-    s_last_tick = now;
 
     // 방향에 따라 시퀀스 인덱스 증가/감소
     if (s_direction == DIR_CW)

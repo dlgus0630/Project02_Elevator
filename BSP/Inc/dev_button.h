@@ -19,6 +19,10 @@ typedef enum {
     BTN_EVENT_DOOR_CLOSE = 5,
 } ButtonEvent_t;
 
+/* 버튼 핀의 EXTI 인터럽트가 걸렸을 때 main.c의 HAL_GPIO_EXTI_Callback이 호출.
+   디바운스까지 여기서 확정하고, 확정된 이벤트만 내부 대기함에 담아둔다. */
+void Button_HandleEXTI(uint16_t GPIO_Pin);
+
 /* 메인루프에서 매번 호출 — 눌린 버튼 이벤트 반환, 없으면 NONE */
 ButtonEvent_t Button_Scan(void);
 

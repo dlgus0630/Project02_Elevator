@@ -392,10 +392,10 @@ void Elevator_FSM_Update(void)
 
     s_error_code = Compute_Error_Code();
 
-    /* 모터 스텝을 화면 갱신보다 먼저 처리한다.
-     * Display_Update()의 LCD 출력은 I2C 전송이 끝날 때까지 기다리는 방식이라
-     * 뒤에 두면 모터 스텝 간격이 밀려 움직임이 끊기기 때문 */
-    Update_Elevator_Motor();
+    /* 스텝모터 진행은 이제 TIM4 인터럽트(dev_stepper.c의 HAL_TIM_PeriodElapsedCallback)가
+     * 5ms마다 하드웨어 타이머로 직접 맡는다. 메인루프 순서나 다른 서비스가
+     * 얼마나 걸리는지와 무관하게 항상 정확한 간격을 보장하므로, 여기서 따로
+     * 호출하거나 순서를 신경 쓸 필요가 없어졌다 */
 
     /* FSM 상태를 그대로 캐스팅해 전달 (두 enum의 값 순서가 동일하도록 맞춰 둠) */
     Display_Update((Display_State_t)s_state, s_error_code);

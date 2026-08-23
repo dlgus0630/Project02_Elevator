@@ -1,6 +1,5 @@
 #include "dev_display.h"
 #include "i2c.h"     // CubeMX가 .ioc 재생성 시 만들어주는 hi2c1 핸들
-#include "tim.h"     // CubeMX가 만들어주는 htim5 핸들 (Delay_us 마이크로초 지연용)
 #include "dev_dht.h"     // DHT_GetTemperature / DHT_GetHumidity
 #include <string.h>
 #include <stdio.h>
@@ -309,34 +308,77 @@ void RGB_SetColor(RGB_Color_t color)
    IWDG 타임아웃(약 4초)을 넘겨 워치독 리셋 루프에 빠질 수 있다. */
 static uint8_t s_lcd_present = 0;
 
+/* ── 인터럽트 기반 송신 큐 ──
+ * LCD 한 줄(16자)만 갱신해도 니블 단위로 수십 번의 I2C 전송이 필요해서,
+ * lcd_i2c_write()가 그때마다 블로킹으로 기다리면 메인루프가 오래 멈춘다.
+ * 그래서 보낼 바이트를 큐에 쌓아만 두고, 실제 전송은 인터럽트 기반
+ * HAL_I2C_Master_Transmit_IT()로 백그라운드에서 한 바이트씩 흘려보낸다.
+ * 256바이트면 대시보드 두 줄(16자×2)을 통째로 갱신해도 넉넉하다. */
+#define LCD_TX_QUEUE_SIZE   256
+static uint8_t           s_lcd_tx_queue[LCD_TX_QUEUE_SIZE];
+static volatile uint16_t s_lcd_tx_head = 0;   /* 다음에 쌓을 자리 */
+static volatile uint16_t s_lcd_tx_tail = 0;   /* 다음에 보낼 자리 */
+static volatile uint8_t  s_lcd_tx_busy = 0;   /* 1이면 지금 한 바이트가 전송 중 */
+static uint8_t           s_lcd_tx_byte;       /* 전송 중인 바이트 — HAL이 인터럽트가 끝날 때까지
+                                                  계속 참조하므로 지역변수가 아니라 static이어야 함 */
+
+/* 큐에 쌓인 다음 바이트를 실제로 전송 시작한다. 이미 전송 중이거나 큐가
+   비어 있으면 아무것도 안 한다. 진행 중인 전송이 끝나면(HAL_I2C_MasterTxCpltCallback)
+   또는 새 바이트가 큐에 들어오면(lcd_i2c_write) 다시 호출되어 이어서 흘려보낸다. */
+static void lcd_queue_pump(void)
+{
+    if (s_lcd_tx_busy) return;
+    if (s_lcd_tx_tail == s_lcd_tx_head) return;   /* 큐 빔 */
+
+    s_lcd_tx_byte = s_lcd_tx_queue[s_lcd_tx_tail];
+    s_lcd_tx_tail = (uint16_t)((s_lcd_tx_tail + 1) % LCD_TX_QUEUE_SIZE);
+    s_lcd_tx_busy = 1;
+    HAL_I2C_Master_Transmit_IT(&hi2c1, LCD_I2C_ADDR, &s_lcd_tx_byte, 1);
+}
+
+/* I2C1은 이 LCD 전용이라 완료 콜백을 여기서 직접 받는다(app_rs485_ctrl.c가
+   USART1 콜백을, dev_stepper.c가 TIM4 콜백을 각자 파일에서 직접 받는 것과
+   같은 이 프로젝트의 관례). */
+void HAL_I2C_MasterTxCpltCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c->Instance != I2C1) return;
+    s_lcd_tx_busy = 0;
+    lcd_queue_pump();   /* 큐에 남은 바이트가 있으면 이어서 전송 */
+}
+
+/* 전송 중 오류(응답 없음 등)가 나도 s_lcd_tx_busy가 1로 눌러앉아 이후 모든
+   LCD 갱신이 조용히 멈추는 걸 막기 위한 최소한의 방어. 이번 바이트는
+   포기하고 큐에 남은 다음 바이트로 넘어간다. */
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
+{
+    if (hi2c->Instance != I2C1) return;
+    s_lcd_tx_busy = 0;
+    lcd_queue_pump();
+}
+
 static void lcd_i2c_write(uint8_t data)
 {
     if (!s_lcd_present) return;
-    HAL_I2C_Master_Transmit(&hi2c1, LCD_I2C_ADDR, &data, 1, 100);
-}
 
-/* TIM5(1틱=1us)로 원하는 마이크로초만큼 대기. dev_dht.c의 Delay_us()와
- * 동일한 방식(카운터 뺄셈은 오버플로가 나도 uint32_t 캐스팅으로 정확함) */
-static void Delay_us(uint32_t us)
-{
-    uint32_t start_time = __HAL_TIM_GET_COUNTER(&htim5);
-    while ((uint32_t)(__HAL_TIM_GET_COUNTER(&htim5) - start_time) < us)
-    {
-    }
+    uint16_t next_head = (uint16_t)((s_lcd_tx_head + 1) % LCD_TX_QUEUE_SIZE);
+    if (next_head == s_lcd_tx_tail) return;   /* 큐가 꽉 찼으면 이번 바이트는 포기(정상 사용에서는 발생 안 함) */
+
+    s_lcd_tx_queue[s_lcd_tx_head] = data;
+    s_lcd_tx_head = next_head;
+    lcd_queue_pump();
 }
 
 /* EN을 올렸다 내려 LCD가 지금 D4~D7에 놓인 4비트를 읽어가게 한다.
  * HD44780은 EN이 내려가는 순간(하강엣지)에 값을 확정하므로 순서가 중요하다.
- * 예전엔 여기 HAL_Delay(1)을 썼는데, SysTick 틱 단위라 실제로는 최대 2ms까지
- * 걸릴 수 있어서 문자 한 줄만 갱신해도 메인루프가 수백ms 멈추는 원인이었다.
- * 데이터시트가 요구하는 시간은 마이크로초 단위(펄스 폭 ~450ns, 명령 처리
- * ~37us)뿐이라, TIM5 기반 Delay_us로 바꿔 여유 있게 잡아도 충분히 짧다 */
+ * lcd_i2c_write()가 이제 큐에 쌓기만 하고 실제 전송은 인터럽트로 순서대로
+ * (전송 완료 콜백 기반으로) 나가므로, 예전처럼 사이에 따로 대기할 필요가
+ * 없다 — I2C 한 바이트 전송 자체가 100kHz 기준 100us 넘게 걸려서, 데이터
+ * 시트가 요구하는 EN 펄스 폭(~450ns)·명령 처리 시간(~37us)보다 이미
+ * 훨씬 여유롭다. 큐가 순서대로 흘러가는 것만으로 타이밍이 보장된다. */
 static void lcd_pulse_enable(uint8_t data)
 {
     lcd_i2c_write(data | LCD_EN);
-    Delay_us(2);
     lcd_i2c_write(data & ~LCD_EN);
-    Delay_us(50);
 }
 
 static void lcd_write4bits(uint8_t nibble)

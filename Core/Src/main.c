@@ -25,6 +25,7 @@
 #include "dev_buzzer.h"
 #include "dev_dht.h"
 #include "app_rs485_ctrl.h"
+#include "dev_button.h"
 
 /* USER CODE END Includes */
 
@@ -101,8 +102,10 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM5_Init();
   MX_I2C1_Init();
+  MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
   HAL_TIM_Base_Start(&htim5);
+  HAL_TIM_Base_Start_IT(&htim4);   /* 5ms마다 TIM4_IRQHandler가 스텝모터 한 스텝을 진행시킨다 */
   DHT_Init();
   Modbus_Init();
   Servo_Init();
@@ -206,7 +209,8 @@ int __io_putchar(int ch)
     return ch;
 }
 
-/* EXTI 공통 콜백 — 비상정지 버튼(PA8)과 층 포토센서(PA11/PB12/PB2)가 함께 들어온다. */
+/* EXTI 공통 콜백 — 비상정지 버튼(PA8), 층 포토센서(PA11/PB12/PB2),
+   층/문 버튼 5개(PB1/PB13/PB14/PB15/PC4)가 전부 여기로 들어온다. */
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
 {
     if (GPIO_Pin == GPIO_PIN_8)   // PA8 = 비상정지 버튼. EXTI9_5 우선순위 0으로 포토센서(1)보다 앞선다
@@ -219,10 +223,18 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin)
         return;
     }
 
-    /* 포토센서: current_floor 갱신 + 목표층 도달 시 Motor_Stop()만 수행.
-       LED·부저·문 등 도착 후처리는 ISR에서 하지 않는다. 부저 엔벨로프처럼
-       주기적 갱신이 필요한 동작은 메인루프의 Elevator_FSM_Update()에서 일괄 처리. */
-    Handle_Photo_Interrupt(GPIO_Pin);
+    if (GPIO_Pin == GPIO_PIN_11 || GPIO_Pin == GPIO_PIN_12 || GPIO_Pin == GPIO_PIN_2)
+    {
+        /* 포토센서: current_floor 갱신 + 목표층 도달 시 Motor_Stop()만 수행.
+           LED·부저·문 등 도착 후처리는 ISR에서 하지 않는다. 부저 엔벨로프처럼
+           주기적 갱신이 필요한 동작은 메인루프의 Elevator_FSM_Update()에서 일괄 처리. */
+        Handle_Photo_Interrupt(GPIO_Pin);
+        return;
+    }
+
+    /* 나머지는 층/문 버튼 5개 — 디바운스까지 포함해 dev_button.c가 처리하고
+       결과만 대기 이벤트로 저장해 둔다(Button_Scan이 메인루프에서 꺼내감). */
+    Button_HandleEXTI(GPIO_Pin);
 }
 
 /* USER CODE END 4 */
