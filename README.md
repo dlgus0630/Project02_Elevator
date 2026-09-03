@@ -32,7 +32,7 @@
 
 <br>
 
-<p align="center">  <img src="docs/hardware.jpg" height="320" alt="실물 디오라마"/>  &nbsp;  <img src="docs/circuit.jpg" height="320" alt="후면 회로 구성"/></p><p align="center"><i>디오라마 전면 (좌) · 후면 회로 구성 (우)</i></p>
+<p align="center">  <img src="docs/hardware.jpg" height="320" alt="엘리베이터 실물"/>  &nbsp;  <img src="docs/elevator_interior.png" height="320" alt="엘리베이터 내부"/></p><p align="center"><i>엘리베이터 실물 (좌) · 엘리베이터 내부 (우)</i></p>
 
 <br>
 
